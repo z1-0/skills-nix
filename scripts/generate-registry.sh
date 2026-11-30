@@ -55,9 +55,10 @@ graphql_query() {
 
 # Retry transient API failures (502/504/timeouts) with backoff.
 fetch_batch() {
-  local query="$1" attempt
+  local query="$1" attempt resp
   for attempt in 1 2 3; do
     if resp=$(graphql_query "$query"); then
+      printf '%s' "$resp"
       return 0
     fi
     log "    attempt ${attempt}/3 failed${LAST_GQL_ERROR:+: ${LAST_GQL_ERROR}}"
@@ -86,7 +87,7 @@ resolve_chunk() {
 
   inputs=$(printf '%s\n' "${chunk[@]}" | jq -Rs 'split("\n") | map(select(length > 0))')
 
-  if ! fetch_batch "$query"; then
+  if ! resp=$(fetch_batch "$query"); then
     RETRY_QUEUE+=("${chunk[@]}")
     return 1
   fi
