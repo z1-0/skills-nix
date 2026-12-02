@@ -3,7 +3,7 @@ set -euo pipefail
 
 SKILLS_SITEMAP_INDEX="https://www.skills.sh/sitemap.xml"
 OWNERS_SITEMAP="https://www.skills.sh/sitemap-owners.xml"
-BATCH=150   # tested: up to ~175 distinct repos per query works, >=190 returns 502/504
+BATCH=150 # tested: up to ~175 distinct repos per query works, >=190 returns 502/504
 
 # File formats:
 #   urls.txt        text/uri-list (RFC 2483) — stdin contract of nix-bulkfetch-url
@@ -25,14 +25,17 @@ RESOLVE_ONLY=0
 LIMIT=0
 while (($# > 0)); do
   case "$1" in
-    --dry-run) DRY_RUN=1 ;;
-    --resolve-only) RESOLVE_ONLY=1 ;;
-    --limit) LIMIT="${2:?--limit needs a number}"; shift ;;
-    --limit=*) LIMIT="${1#--limit=}" ;;
-    *)
-      log "Unknown argument: $1"
-      exit 2
-      ;;
+  --dry-run) DRY_RUN=1 ;;
+  --resolve-only) RESOLVE_ONLY=1 ;;
+  --limit)
+    LIMIT="${2:?--limit needs a number}"
+    shift
+    ;;
+  --limit=*) LIMIT="${1#--limit=}" ;;
+  *)
+    log "Unknown argument: $1"
+    exit 2
+    ;;
   esac
   shift
 done
@@ -146,9 +149,9 @@ fetch_url() {
 }
 
 discover_skill_sitemaps() {
-  fetch_url "$SKILLS_SITEMAP_INDEX" \
-    | grep -oE 'https://www\.skills\.sh/sitemap-skills-[0-9]+\.xml' \
-    | sort -u
+  fetch_url "$SKILLS_SITEMAP_INDEX" |
+    grep -oE 'https://www\.skills\.sh/sitemap-skills-[0-9]+\.xml' |
+    sort -u
 }
 
 # Extract "<owner>/<repo>" from a sitemap URL list on stdin.
@@ -158,12 +161,12 @@ discover_skill_sitemaps() {
 #   segments give the repo.
 urls_to_repos() {
   local segs="$1"
-  sed -E 's#</?loc>##g' \
-    | sed -E 's#https?://(www\.)?skills\.sh/##' \
-    | awk -F/ -v n="$segs" 'NF==n' \
-    | cut -d/ -f1-2 \
-    | grep -vE '^(site|packs|topics|agents|audits|official|docs|search|hot|trending|picks)/' \
-    | tr 'A-Z' 'a-z'
+  sed -E 's#</?loc>##g' |
+    sed -E 's#https?://(www\.)?skills\.sh/##' |
+    awk -F/ -v n="$segs" 'NF==n' |
+    cut -d/ -f1-2 |
+    grep -vE '^(site|packs|topics|agents|audits|official|docs|search|hot|trending|picks)/' |
+    tr 'A-Z' 'a-z'
 }
 
 # Repo list = sitemap-owners repo pages (repo-level popularity floor)
@@ -281,8 +284,8 @@ done
 
 if ((${#RETRY_QUEUE[@]} > 0)); then
   log "WARNING: ${#RETRY_QUEUE[@]} repo(s) unresolved after retries, dropped this run"
-  printf '%s\n' "${RETRY_QUEUE[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))' \
-    | jq -c '.[] | . as $i | { key: ($i | ascii_downcase), input: $i, status: "error", error: "graphql batch failed after retries" }' \
+  printf '%s\n' "${RETRY_QUEUE[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))' |
+    jq -c '.[] | . as $i | { key: ($i | ascii_downcase), input: $i, status: "error", error: "graphql batch failed after retries" }' \
       >>"$FAILED"
 fi
 
@@ -309,12 +312,54 @@ if ((got_reused + got_pending == 0)); then
   exit 1
 fi
 
+hash_urls() {
+  local jobs="$1" urls_file="$2" out="$3"
+  nix run github:z1-0/nix-bulkfetch-url -- \
+    -j "$jobs" --unpack --json <"$urls_file" >"$out"
+}
+
 if ((got_pending > 0)); then
   jq -r '.url' "$PENDING" >"$URLS"
   log "Nix store before hashing: $(du -sh /nix/store 2>/dev/null | cut -f1 || echo n/a)"
   log "Fetching hashes for ${got_pending} repos..."
-  nix run github:z1-0/nix-bulkfetch-url -- --unpack --json --timeout 3600 <"$URLS" >"$HASHES"
+  hash_urls 8 "$URLS" "$HASHES" || true
+  # nix-bulkfetch-url exits 1/2 but still emits a JSON array on partial failure;
+  # a nix run build/fetch failure, usage error (e.g. bad flag), or nix config
+  # passthrough yields no JSON. `|| true` must not hide that. (nix-bulkfetch-url@d59f203)
+  jq -e 'type == "array"' "$HASHES" >/dev/null ||
+    {
+      log "ERROR: nix-bulkfetch-url produced no JSON array"
+      exit 1
+    }
   log "Nix store after hashing: $(du -sh /nix/store 2>/dev/null | cut -f1 || echo n/a)"
+
+  # nix-bulkfetch-url backs off 1/2/4s on 429 — too short for GitHub's window.
+  for attempt in 1 2 3; do
+    jq -r '.[] | select(.error != null) | .url' "$HASHES" >"$URLS.retry"
+    [[ -s "$URLS.retry" ]] || break
+    log "Retrying $(wc -l <"$URLS.retry") hash(es), round ${attempt}/3 after $((attempt * 60))s..."
+    sleep $((attempt * 60))
+    hash_urls 2 "$URLS.retry" "$HASHES.retry" || true
+    jq -e 'type == "array"' "$HASHES.retry" >/dev/null ||
+      {
+        log "ERROR: retry round produced no JSON array"
+        exit 1
+      }
+    jq -s '
+      add | group_by(.url) | map(
+        if any(.[]; .error == null) then map(select(.error == null))[0]
+        else .[0] end
+      )
+    ' "$HASHES" "$HASHES.retry" >"$HASHES.merged"
+    mv "$HASHES.merged" "$HASHES"
+  done
+
+  failed_hashes=$(jq '[.[] | select(.error != null)] | length // 0' "$HASHES")
+  if ((failed_hashes > 0)); then
+    log "ERROR: ${failed_hashes} hash(es) still failing after retries"
+    jq -r '.[] | select(.error != null) | "  \(.url): \(.error)"' "$HASHES" >&2
+    exit 1
+  fi
 else
   log "All repos unchanged, skipping hash step"
   echo '[]' >"$HASHES"
