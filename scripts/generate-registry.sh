@@ -3,16 +3,11 @@ set -euo pipefail
 
 SKILLS_SITEMAP_INDEX="https://www.skills.sh/sitemap.xml"
 OWNERS_SITEMAP="https://www.skills.sh/sitemap-owners.xml"
-BATCH=150 # tested: up to ~175 distinct repos per query works, >=190 returns 502/504
+BATCH=100
 
-# File formats:
-#   urls.txt        text/uri-list (RFC 2483) — stdin contract of nix-bulkfetch-url
-#   hashes.json     JSON array              — stdout contract of nix-bulkfetch-url
-#   registry.json   JSON document           — final artifact, parsed in one pass
-#   *.jsonl         JSON Lines              — line-oriented intermediate state
 URLS="urls.txt"
 REDIRECTS="redirects.jsonl"
-HASHES="hashes.json"
+HASHES="hashes.jsonl"
 REGISTRY="registry.json"
 FAILED="failed.jsonl"
 REUSED="reused.jsonl"
@@ -56,7 +51,6 @@ graphql_query() {
   return 1
 }
 
-# Retry transient API failures (502/504/timeouts) with backoff.
 fetch_batch() {
   local query="$1" attempt resp
   for attempt in 1 2 3; do
@@ -72,8 +66,6 @@ fetch_batch() {
   return 1
 }
 
-# Resolve one chunk of repos. Failed chunks are queued in RETRY_QUEUE instead of
-# being dropped, so the caller can retry them with smaller queries.
 RETRY_QUEUE=()
 
 resolve_chunk() {
@@ -100,17 +92,15 @@ resolve_chunk() {
   jq -c 'select(.status == "reuse")' <<<"$decided" >>"$REUSED"
   jq -c 'select(.status == "hash")' <<<"$decided" >>"$PENDING"
   jq -c 'select(.status == "error")' <<<"$decided" >>"$FAILED"
-  jq -c 'select(.status != "error" and .input != .key)' <<<"$decided" >>"$REDIRECTS"
+  jq -c 'select(.status != "error" and (.input | ascii_downcase) != .key)' <<<"$decided" >>"$REDIRECTS"
 }
 
-# Turn one GraphQL batch response into JSON Lines decisions:
-#   {key, name, input, rev, status:"reuse", hash}
-#   {key, name, input, rev, status:"hash",  url}
-#   {key, input, status:"error", error}
-# Reuse happens when the resolved commit matches the cached one.
 DECIDE_JQ='
   . as $resp |
-  ($resp.errors // [] | map({ key: .path[0], value: .message }) | from_entries) as $errs |
+  ($resp.errors // []
+   | map(select(.path != null)
+         | { key: .path[0], value: { message: .message, type: (.type // "") } })
+   | from_entries) as $errs |
   ($cache[0].repos // {}) as $c |
   $resp.data | to_entries[] |
   (.key[1:] | tonumber) as $idx |
@@ -118,7 +108,8 @@ DECIDE_JQ='
   .value as $v |
   if $v == null then
     { key: ($input | ascii_downcase), input: $input, status: "error",
-      error: ($errs[.key] // "unknown error") }
+      kind: (if ($errs[.key].type // "") == "NOT_FOUND" then "notfound" else "transient" end),
+      error: ($errs[.key].message // "unknown error") }
   else
     ($v.nameWithOwner | ascii_downcase) as $key |
     ($v.defaultBranchRef.target.oid) as $rev |
@@ -133,7 +124,6 @@ DECIDE_JQ='
   end
 '
 
-# Download a URL with retries; a transient CDN blip should not cost a whole week.
 fetch_url() {
   local url="$1" attempt
   for attempt in 1 2 3; do
@@ -154,11 +144,6 @@ discover_skill_sitemaps() {
     sort -u
 }
 
-# Extract "<owner>/<repo>" from a sitemap URL list on stdin.
-# - sitemap-owners.xml holds both "/<owner>" and "/<owner>/<repo>" entries;
-#   only the 2-segment ones are repos.
-# - sitemap-skills-*.xml hold "/<owner>/<repo>/<skill>"; the first two
-#   segments give the repo.
 urls_to_repos() {
   local segs="$1"
   sed -E 's#</?loc>##g' |
@@ -169,10 +154,6 @@ urls_to_repos() {
     tr 'A-Z' 'a-z'
 }
 
-# Repo list = sitemap-owners repo pages (repo-level popularity floor)
-#             ∪ sitemap-skills repos (skill-level floor).
-# The owners source is ~4.4x larger; the skills source is kept as a cheap
-# safety net in case the two sitemaps are generated out of sync.
 collect_repos_from_sitemaps() {
   local skill_sitemaps="$1" tmp raw sm
   tmp=$(mktemp)
@@ -200,7 +181,6 @@ collect_repos_from_sitemaps() {
   rm -f "$tmp" "$raw"
 }
 
-# ---- Main ----
 log "Discovering skill sitemaps from ${SKILLS_SITEMAP_INDEX}..."
 SKILL_SITEMAPS=$(discover_skill_sitemaps)
 
@@ -245,8 +225,6 @@ if ! gh auth status >/dev/null 2>&1; then
   exit 1
 fi
 
-# Hash cache = the previous registry. On a cold start there is nothing to reuse,
-# so feed the decision step an empty cache instead of failing on a missing file.
 CACHE="$REGISTRY"
 CACHE_TMP=""
 if [[ ! -s "$REGISTRY" ]]; then
@@ -270,8 +248,6 @@ for ((i = 0; i < total; i += BATCH)); do
   resolve_chunk "${repos[@]:i:BATCH}" || true
 done
 
-# Retries: a failed batch is transient on GitHub's side, so re-ask in smaller
-# chunks (10, then 1) instead of dropping every repo it contained.
 for retry_size in 10 1; do
   ((${#RETRY_QUEUE[@]} == 0)) && break
   current=("${RETRY_QUEUE[@]}")
@@ -285,7 +261,7 @@ done
 if ((${#RETRY_QUEUE[@]} > 0)); then
   log "WARNING: ${#RETRY_QUEUE[@]} repo(s) unresolved after retries, dropped this run"
   printf '%s\n' "${RETRY_QUEUE[@]}" | jq -Rsc 'split("\n") | map(select(length > 0))' |
-    jq -c '.[] | . as $i | { key: ($i | ascii_downcase), input: $i, status: "error", error: "graphql batch failed after retries" }' \
+    jq -c '.[] | . as $i | { key: ($i | ascii_downcase), input: $i, status: "error", kind: "transient", error: "graphql batch failed after retries" }' \
       >>"$FAILED"
 fi
 
@@ -294,9 +270,6 @@ got_pending=$(wc -l <"$PENDING")
 got_failed=$(wc -l <"$FAILED")
 log "Resolved: ${got_reused} reused, ${got_pending} to hash, ${got_failed} failed, $(wc -l <"$REDIRECTS") redirects"
 
-# Two entries can collapse onto the same canonical name only when a repo was
-# renamed and both the old and the new name are in the sitemap. Harmless (the
-# merge dedupes by key) but worth surfacing, since it means duplicate hashing.
 dups=$(cat "$REUSED" "$PENDING" | jq -s 'group_by(.key) | map(select(length > 1)) | length')
 if [[ "$dups" != "0" ]]; then
   log "WARNING: ${dups} canonical name(s) resolved more than once (renamed repos), deduped on merge"
@@ -313,79 +286,113 @@ if ((got_reused + got_pending == 0)); then
 fi
 
 hash_urls() {
-  local jobs="$1" urls_file="$2" out="$3"
+  local jobs="$1" urls_file="$2" raw="$3"
   nix run github:z1-0/nix-bulkfetch-url -- \
-    -j "$jobs" --unpack --json <"$urls_file" >"$out"
+    -j "$jobs" --unpack --json <"$urls_file" >"$raw" || true
+  jq -e 'type == "array"' "$raw" >/dev/null 2>&1
 }
 
+merge_hashes() {
+  local out="$1"
+  shift
+  jq -s '
+    group_by(.url) | map(
+      if any(.[]; .error == null) then map(select(.error == null))[0] else .[0] end
+    ) | .[]
+  ' "$@" >"$out"
+}
+
+write_registry() {
+  jq -n \
+    --slurpfile hashes "$HASHES" \
+    --slurpfile reused "$REUSED" \
+    --slurpfile pending "$PENDING" \
+    --slurpfile failed "$FAILED" \
+    --slurpfile redirects "$REDIRECTS" \
+    --slurpfile cache "$CACHE" '
+    ($cache[0].repos // {}) as $c |
+    ($hashes | map(select(.error == null))
+             | map({ key: .url, value: .hash }) | from_entries) as $byUrl |
+    [
+      ($reused[] | { key: .key, value: { rev: .rev, hash: .hash } }),
+      ($pending[] | . as $p |
+        ($byUrl[$p.url] // "") as $h |
+        if $h != "" then { key: $p.key, value: { rev: $p.rev, hash: $h } }
+        elif $c[$p.key].hash? then { key: $p.key, value: $c[$p.key] }
+        elif $c[($p.input | ascii_downcase)].hash?
+          then { key: $p.key, value: $c[($p.input | ascii_downcase)] }
+        else empty end),
+      ($failed[] | select(.kind != "notfound") | . as $f |
+        if $c[$f.key].hash? then { key: $f.key, value: $c[$f.key] } else empty end)
+    ] as $entries |
+    ($entries | sort_by(.key) | from_entries) as $repos |
+    ($redirects
+     | map(select(.key as $k | $repos[$k] != null))
+     | map({ key: (.input | ascii_downcase), value: $repos[.key] })
+     | from_entries) as $aliases |
+    ($aliases + $repos | to_entries | sort_by(.key) | from_entries) as $all |
+    { updatedAt: (now | strftime("%Y-%m-%dT%H:%M:%SZ")),
+      count: ($repos | length), repos: $all }
+  ' >"${REGISTRY}.tmp" &&
+    mv "${REGISTRY}.tmp" "$REGISTRY"
+}
+
+HASH_CHUNK=500
+HASH_JOBS=8
+
 if ((got_pending > 0)); then
-  jq -r '.url' "$PENDING" >"$URLS"
+  : >"$HASHES"
+  mapfile -t pending_urls < <(jq -r '.url' "$PENDING")
+  chunks=$(((${#pending_urls[@]} + HASH_CHUNK - 1) / HASH_CHUNK))
   log "Nix store before hashing: $(du -sh /nix/store 2>/dev/null | cut -f1 || echo n/a)"
-  log "Fetching hashes for ${got_pending} repos..."
-  hash_urls 8 "$URLS" "$HASHES" || true
-  # nix-bulkfetch-url exits 1/2 but still emits a JSON array on partial failure;
-  # a nix run build/fetch failure, usage error (e.g. bad flag), or nix config
-  # passthrough yields no JSON. `|| true` must not hide that. (nix-bulkfetch-url@d59f203)
-  jq -e 'type == "array"' "$HASHES" >/dev/null ||
-    {
-      log "ERROR: nix-bulkfetch-url produced no JSON array"
-      exit 1
-    }
+  log "Fetching hashes for ${got_pending} repos in ${chunks} chunk(s)..."
+
+  for ((c = 0; c < ${#pending_urls[@]}; c += HASH_CHUNK)); do
+    printf '%s\n' "${pending_urls[@]:c:HASH_CHUNK}" >"$URLS"
+    log "  Hash chunk $((c / HASH_CHUNK + 1))/${chunks} ($(wc -l <"$URLS") URLs)..."
+    if hash_urls "$HASH_JOBS" "$URLS" "$HASHES.raw"; then
+      jq -c '.[]' "$HASHES.raw" >>"$HASHES"
+    else
+      log "ERROR: nix-bulkfetch-url produced no JSON array for this chunk"
+      jq -Rsc 'split("\n") | map(select(length > 0))
+               | map({ url: ., error: "nix-bulkfetch-url produced no JSON" }) | .[]' \
+        <"$URLS" >>"$HASHES"
+    fi
+    write_registry
+  done
   log "Nix store after hashing: $(du -sh /nix/store 2>/dev/null | cut -f1 || echo n/a)"
 
-  # nix-bulkfetch-url backs off 1/2/4s on 429 — too short for GitHub's window.
   for attempt in 1 2 3; do
-    jq -r '.[] | select(.error != null) | .url' "$HASHES" >"$URLS.retry"
+    jq -r 'select(.error != null)
+           | select(.error | test("HTTP 404|HTTP 410") | not)
+           | .url' "$HASHES" | sort -u >"$URLS.retry"
     [[ -s "$URLS.retry" ]] || break
     log "Retrying $(wc -l <"$URLS.retry") hash(es), round ${attempt}/3 after $((attempt * 60))s..."
     sleep $((attempt * 60))
-    hash_urls 2 "$URLS.retry" "$HASHES.retry" || true
-    jq -e 'type == "array"' "$HASHES.retry" >/dev/null ||
-      {
-        log "ERROR: retry round produced no JSON array"
-        exit 1
-      }
-    jq -s '
-      add | group_by(.url) | map(
-        if any(.[]; .error == null) then map(select(.error == null))[0]
-        else .[0] end
-      )
-    ' "$HASHES" "$HASHES.retry" >"$HASHES.merged"
-    mv "$HASHES.merged" "$HASHES"
+    if hash_urls 2 "$URLS.retry" "$HASHES.retry.raw"; then
+      jq -c '.[]' "$HASHES.retry.raw" >>"$HASHES"
+      merge_hashes "$HASHES.merged" "$HASHES"
+      mv "$HASHES.merged" "$HASHES"
+    else
+      log "WARNING: retry round ${attempt} produced no JSON array, keeping earlier results"
+    fi
+    write_registry
   done
 
-  failed_hashes=$(jq '[.[] | select(.error != null)] | length // 0' "$HASHES")
+  failed_hashes=$(jq -s '[.[] | select(.error != null)] | length' "$HASHES")
   if ((failed_hashes > 0)); then
-    log "ERROR: ${failed_hashes} hash(es) still failing after retries"
-    jq -r '.[] | select(.error != null) | "  \(.url): \(.error)"' "$HASHES" >&2
-    exit 1
+    log "WARNING: ${failed_hashes} hash(es) still failing, keeping their previous entries"
+    jq -s -r '.[] | select(.error != null) | "  \(.url): \(.error)"' "$HASHES" |
+      head -50 >&2 || true
   fi
 else
   log "All repos unchanged, skipping hash step"
-  echo '[]' >"$HASHES"
+  : >"$HASHES"
 fi
 
 log "Generate registry..."
-jq -n \
-  --slurpfile hashes "$HASHES" \
-  --slurpfile reused "$REUSED" \
-  --slurpfile pending "$PENDING" \
-  '
-($hashes[0] // [] | map({ key: .url, value: .hash }) | from_entries) as $byUrl |
-[
-  ($reused[] | { key: .key, value: { rev: .rev, hash: .hash } }),
-  ($pending[] | . as $p | { key: $p.key, value: { rev: $p.rev, hash: ($byUrl[$p.url] // "") } })
-] as $entries |
-([$entries[] | select(.value.hash == "")] | length) as $missing |
-if $missing > 0 then
-  error("missing hash for \($missing) repos")
-else
-  ($entries | sort_by(.key) | from_entries) as $repos |
-  { updatedAt: (now | strftime("%Y-%m-%dT%H:%M:%SZ")), count: ($repos | length), repos: $repos }
-end
-' >"${REGISTRY}.tmp"
-mv "${REGISTRY}.tmp" "$REGISTRY"
+write_registry
 
 count=$(jq -r '.count' "$REGISTRY")
 sed -i -E "s/(<!--REPO_COUNT-->)[0-9]+(<!--\/REPO_COUNT-->)/\1${count}\2/" README.md
-log "Done: ${REGISTRY} (${count} repos: ${got_reused} reused, ${got_pending} hashed)"
+log "Done: ${REGISTRY} (${count} repos: ${got_reused} reused, ${got_pending} hashed, ${got_failed} unresolved)"
