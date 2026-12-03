@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SKILLS_SITEMAP_INDEX="https://www.skills.sh/sitemap.xml"
 OWNERS_SITEMAP="https://www.skills.sh/sitemap-owners.xml"
 BATCH=100
 
@@ -68,33 +67,6 @@ fetch_batch() {
 
 RETRY_QUEUE=()
 
-resolve_chunk() {
-  local -a chunk=("$@")
-  local n=${#chunk[@]} k owner name query inputs resp decided
-  ((n == 0)) && return 0
-
-  query="{"
-  for ((k = 0; k < n; k++)); do
-    IFS='/' read -r owner name <<<"${chunk[$k]}"
-    query+="r${k}: repository(owner: \"${owner}\", name: \"${name}\") { nameWithOwner defaultBranchRef { target { oid } } }"
-  done
-  query+="}"
-
-  inputs=$(printf '%s\n' "${chunk[@]}" | jq -Rs 'split("\n") | map(select(length > 0))')
-
-  if ! resp=$(fetch_batch "$query"); then
-    RETRY_QUEUE+=("${chunk[@]}")
-    return 1
-  fi
-
-  decided=$(jq -c --argjson inputs "$inputs" --slurpfile cache "$CACHE" "$DECIDE_JQ" <<<"$resp")
-
-  jq -c 'select(.status == "reuse")' <<<"$decided" >>"$REUSED"
-  jq -c 'select(.status == "hash")' <<<"$decided" >>"$PENDING"
-  jq -c 'select(.status == "error")' <<<"$decided" >>"$FAILED"
-  jq -c 'select(.status != "error" and (.input | ascii_downcase) != .key)' <<<"$decided" >>"$REDIRECTS"
-}
-
 DECIDE_JQ='
   . as $resp |
   ($resp.errors // []
@@ -124,6 +96,33 @@ DECIDE_JQ='
   end
 '
 
+resolve_chunk() {
+  local -a chunk=("$@")
+  local n=${#chunk[@]} k owner name query inputs resp decided
+  ((n == 0)) && return 0
+
+  query="{"
+  for ((k = 0; k < n; k++)); do
+    IFS='/' read -r owner name <<<"${chunk[$k]}"
+    query+="r${k}: repository(owner: \"${owner}\", name: \"${name}\") { nameWithOwner defaultBranchRef { target { oid } } }"
+  done
+  query+="}"
+
+  inputs=$(printf '%s\n' "${chunk[@]}" | jq -Rs 'split("\n") | map(select(length > 0))')
+
+  if ! resp=$(fetch_batch "$query"); then
+    RETRY_QUEUE+=("${chunk[@]}")
+    return 1
+  fi
+
+  decided=$(jq -c --argjson inputs "$inputs" --slurpfile cache "$CACHE" "$DECIDE_JQ" <<<"$resp")
+
+  jq -c 'select(.status == "reuse")' <<<"$decided" >>"$REUSED"
+  jq -c 'select(.status == "hash")' <<<"$decided" >>"$PENDING"
+  jq -c 'select(.status == "error")' <<<"$decided" >>"$FAILED"
+  jq -c 'select(.status != "error" and (.input | ascii_downcase) != .key)' <<<"$decided" >>"$REDIRECTS"
+}
+
 fetch_url() {
   local url="$1" attempt
   for attempt in 1 2 3; do
@@ -138,12 +137,6 @@ fetch_url() {
   return 1
 }
 
-discover_skill_sitemaps() {
-  fetch_url "$SKILLS_SITEMAP_INDEX" |
-    grep -oE 'https://www\.skills\.sh/sitemap-skills-[0-9]+\.xml' |
-    sort -u
-}
-
 urls_to_repos() {
   local segs="$1"
   sed -E 's#</?loc>##g' |
@@ -151,46 +144,26 @@ urls_to_repos() {
     awk -F/ -v n="$segs" 'NF==n' |
     cut -d/ -f1-2 |
     grep -vE '^(site|packs|topics|agents|audits|official|docs|search|hot|trending|picks)/' |
-    tr 'A-Z' 'a-z'
+    tr '[:upper:]' '[:lower:]'
 }
 
-collect_repos_from_sitemaps() {
-  local skill_sitemaps="$1" tmp raw sm
-  tmp=$(mktemp)
+collect_repos() {
+  local raw
   raw=$(mktemp)
 
   log "  ${OWNERS_SITEMAP}"
   if ! fetch_url "$OWNERS_SITEMAP" >"$raw"; then
     log "ERROR: cannot download ${OWNERS_SITEMAP}"
-    rm -f "$tmp" "$raw"
+    rm -f "$raw"
     return 1
   fi
-  grep -oE '<loc>[^<]+</loc>' "$raw" | urls_to_repos 2 >>"$tmp"
 
-  while read -r sm; do
-    [[ -z "$sm" ]] && continue
-    log "  ${sm}"
-    if ! fetch_url "$sm" >"$raw"; then
-      log "WARNING: cannot download ${sm}, continuing without it"
-      continue
-    fi
-    grep -oE '<loc>[^<]+</loc>' "$raw" | urls_to_repos 3 >>"$tmp"
-  done <<<"$skill_sitemaps"
-
-  sort -u "$tmp"
-  rm -f "$tmp" "$raw"
+  grep -oE '<loc>[^<]+</loc>' "$raw" | urls_to_repos 2 | sort -u || true
+  rm -f "$raw"
 }
 
-log "Discovering skill sitemaps from ${SKILLS_SITEMAP_INDEX}..."
-SKILL_SITEMAPS=$(discover_skill_sitemaps)
-
-if [[ -z "$SKILL_SITEMAPS" ]]; then
-  log "ERROR: no sitemap-skills-*.xml found in index"
-  exit 1
-fi
-
-log "Fetching repos from sitemap-owners + skill sitemaps..."
-repo_list=$(collect_repos_from_sitemaps "$SKILL_SITEMAPS") || {
+log "Fetching repos from ${OWNERS_SITEMAP}..."
+repo_list=$(collect_repos) || {
   log "ERROR: repo collection failed, keeping the current registry untouched"
   exit 1
 }
