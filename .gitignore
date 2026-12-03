@@ -7,10 +7,7 @@ result-*
 .mimocode
 
 # registry generation intermediates (scripts/generate-registry.sh)
-hashes.jsonl
-hashes.jsonl.raw
-hashes.jsonl.retry.raw
-hashes.jsonl.merged
+hashes.jsonl*
 urls.txt
 urls.txt.retry
 redirects.jsonl
