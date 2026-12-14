@@ -60,6 +60,15 @@ skills.install = [
 
 Add the `@skillName` suffix to install one skill from a multi-skill repo. Without it, all skills from the repo install.
 
+String entries are looked up in `registry.json`. For a repo that is not in the registry (for example your own), pass a flake input's `outPath` as a path entry instead. Discovery behaves the same as for a fetched repo: the directory itself, its skill subdirectories, and a `skills/` subdirectory are all searched. Freshness follows your `flake.lock`, so update the input to get newer skills.
+
+```nix
+skills.install = [
+  { path = inputs.my-skills.outPath; }              # all skills under skills/
+  { path = inputs.my-skills.outPath; only = "create-readme"; }
+];
+```
+
 ### Supported agents
 
 Set `enableAgentSymlinks` to `true` to symlink skills into all 17 supported agent directories:

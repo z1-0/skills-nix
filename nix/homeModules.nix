@@ -59,15 +59,56 @@ in
     enable = lib.mkEnableOption "AI agent skills manager";
 
     install = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
+      type = lib.types.listOf (
+        lib.types.oneOf [
+          lib.types.str
+          (lib.types.submodule {
+            options = {
+              path = lib.mkOption {
+                type = lib.types.path;
+                description = ''
+                  Directory treated like a fetched repo root: a skill directory
+                  itself, a directory containing skill directories, or a
+                  directory with a skills/ subdirectory. Typically a flake
+                  input's outPath, e.g. inputs.my-skills.outPath.
+                '';
+              };
+              name = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = ''
+                  Name used when path itself is a skill whose SKILL.md has no
+                  frontmatter name.
+                '';
+              };
+              only = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = ''
+                  Install only the skill with this name, like the @skillName
+                  suffix for registry entries.
+                '';
+              };
+            };
+          })
+        ]
+      );
       default = [ ];
       example = [
         "vercel-labs/agent-skills"
         "mattpocock/skills@grill-me"
+        { path = "/path/to/local/skills-repo"; }
+        {
+          path = "/path/to/local/skills-repo";
+          only = "grill-me";
+        }
       ];
       description = ''
         Skills to install.
-        Format: "owner/repo" or "owner/repo@skillName"
+        String format: "owner/repo" or "owner/repo@skillName" (looked up in
+        registry.json). Attrset format: { path = <path>; only = <skillName>; }
+        installs from a local or flake-input directory instead, for repos
+        that are not in the registry.
       '';
     };
 

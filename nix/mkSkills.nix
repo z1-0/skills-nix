@@ -115,7 +115,7 @@ let
     else
       map (s: s // { name = extractNameFromSKILL s.name "${repoPath}/${s.path}"; }) allSkills;
 
-  resolveSkill =
+  resolveRegistrySkill =
     skill: resolvedDir:
     let
       parsed = parse skill;
@@ -133,6 +133,36 @@ let
         storePath = "${repoPath}/${s.path}";
         source = skill;
       }) matched;
+
+  # Path entries skip the registry: the directory is used as-is, so a flake
+  # input works and its freshness follows flake.lock instead of a pinned hash.
+  resolvePathSkill =
+    entry: resolvedDir:
+    let
+      repoPath = entry.path;
+      fallbackName = if (entry.name or null) == null then "local" else entry.name;
+      only = entry.only or null;
+      discovered = discoverSkills fallbackName repoPath;
+      matched = if only != null then builtins.filter (s: s.name == only) discovered else discovered;
+      source = "path:${toString repoPath}";
+    in
+    if only != null && matched == [ ] then
+      throw "Skill '${only}' not found in '${source}'"
+    else
+      map (s: {
+        name = "${resolvedDir}/${s.name}";
+        storePath = "${repoPath}/${s.path}";
+        inherit source;
+      }) matched;
+
+  resolveSkill =
+    skill: resolvedDir:
+    if builtins.isString skill then
+      resolveRegistrySkill skill resolvedDir
+    else if builtins.isAttrs skill && skill ? path then
+      resolvePathSkill skill resolvedDir
+    else
+      throw "Invalid skill entry ${toString skill}: expected \"owner/repo[@skillName]\" or { path = <path>; }";
 
   assertNoConflicts =
     entries:
