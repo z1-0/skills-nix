@@ -168,23 +168,25 @@ let
   resolveSourceSkill =
     entry: resolvedDir:
     let
-      # Interpolating a path value makes Nix realise it as a store path.
-      # That fails outside flakes, where the path has not been copied yet.
+      # Keep the string context: dropping it makes pathExists return false for
+      # derivation outputs under pure evaluation, so store-package sources look
+      # missing.
       pathString = toString entry.src;
-      checkPath = builtins.unsafeDiscardStringContext pathString;
       fallbackName =
         if (entry.name or null) == null || entry.name == "" then
           if builtins.dirOf pathString == builtins.storeDir then
             "local"
           else
-            validateSkillName (baseNameOf pathString)
+            # A base name taken from a store path keeps that path's context,
+            # and Nix rejects context-carrying attribute names.
+            validateSkillName (builtins.unsafeDiscardStringContext (baseNameOf pathString))
         else
           validateSkillName entry.name;
       source = "path:${pathString}";
       discovered =
-        if !builtins.pathExists checkPath then
+        if !builtins.pathExists pathString then
           throw "Skill path '${source}' does not exist"
-        else if !builtins.pathExists "${checkPath}/." then
+        else if !builtins.pathExists "${pathString}/." then
           throw "Skill path '${source}' is not a directory"
         else
           discoverSkills {
