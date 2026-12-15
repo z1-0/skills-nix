@@ -74,7 +74,7 @@ in
                 '';
               };
               name = lib.mkOption {
-                type = lib.types.nullOr lib.types.str;
+                type = lib.types.nullOr (lib.types.strMatching ".+");
                 default = null;
                 description = ''
                   Name used when path itself is a skill whose SKILL.md has no
@@ -82,7 +82,7 @@ in
                 '';
               };
               only = lib.mkOption {
-                type = lib.types.nullOr lib.types.str;
+                type = lib.types.nullOr (lib.types.strMatching ".+");
                 default = null;
                 description = ''
                   Install only the skill with this name, like the @skillName
@@ -97,18 +97,20 @@ in
       example = [
         "vercel-labs/agent-skills"
         "mattpocock/skills@grill-me"
-        { path = "/path/to/local/skills-repo"; }
+        { path = ./skills-repo; }
         {
-          path = "/path/to/local/skills-repo";
+          path = ./skills-repo;
           only = "grill-me";
         }
       ];
       description = ''
         Skills to install.
         String format: "owner/repo" or "owner/repo@skillName" (looked up in
-        registry.json). Attrset format: { path = <path>; only = <skillName>; }
+        registry.json). Attrset format:
+        { path = <path>; name = <skillName>; only = <skillName>; }
         installs from a local or flake-input directory instead, for repos
-        that are not in the registry.
+        that are not in the registry. Use a path literal or a flake input's
+        outPath; a bare absolute path string needs impure evaluation.
       '';
     };
 

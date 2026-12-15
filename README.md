@@ -42,7 +42,7 @@ inputs.skills-nix.url = "github:z1-0/skills-nix";
 | Option                 | Type            | Default              | Description                                                                   |
 | ---------------------- | --------------- | -------------------- | ----------------------------------------------------------------------------- |
 | `enable`               | bool            | `false`              | Enable the skills module.                                                     |
-| `install`              | list of strings | `[]`                 | Skills to install. Format: `"owner/repo"` or `"owner/repo@skillName"`.        |
+| `install`              | list of strings or attrsets | `[]`        | Skills to install. Strings: `"owner/repo"` or `"owner/repo@skillName"`. Attrsets: `{ path, name, only }`. |
 | `dir`                  | string          | `"~/.agents/skills"` | Installation directory. `~` expands to home.                                  |
 | `enableAgentSymlinks`  | bool            | `false`              | Create symlinks in all 17 supported agent skill directories (see list below). |
 | `customSymlinkTargets` | list of strings | `[]`                 | Extra directories to symlink. Use with `enableAgentSymlinks`.                 |
@@ -64,7 +64,7 @@ String entries are looked up in `registry.json`. For a repo that is not in the r
 
 ```nix
 skills.install = [
-  { path = inputs.my-skills.outPath; }              # all skills under skills/
+  { path = inputs.my-skills.outPath; }              # all skills in the directory
   { path = inputs.my-skills.outPath; only = "create-readme"; }
 ];
 ```
@@ -141,10 +141,10 @@ Each week a workflow scans skills.sh for GitHub-hosted skills, pins the latest c
 Each fetched repo is scanned for skills in these locations:
 
 1. A `SKILL.md` at the repo root counts as the skill.
-2. Any subdirectory containing a `SKILL.md`.
-3. The `skills/` directory scans all subdirectories for `SKILL.md` files.
+2. A direct subdirectory of the repo containing a `SKILL.md`.
+3. The `skills/` directory scans all nested subdirectories for `SKILL.md` files.
 
-The `SKILL.md` frontmatter `name` field provides the skill name. The directory name is a fallback when the field is absent.
+Symlinked skill directories are followed. The `SKILL.md` frontmatter `name` field provides the skill name. When absent, skills under `skills/` fall back to their directory name; flat skill directories fall back to their directory name for path entries or the repo name for registry entries; and the repo root skill falls back to the repo name (or the path entry's `name`, default `"local"`).
 
 ### Conflict resolution
 
@@ -162,6 +162,7 @@ A bare `"owner/repo"` installs all skills from that repo. Resolve conflicts with
 
 - **Remove** one conflicting repo from `install`.
 - **Use `@skillName` on both sides** to install only specific skills and avoid the overlap. You must list every skill you want from each repo.
+- **Set `only`** on a path entry to install a single skill from that directory.
 
 ## Related Projects
 

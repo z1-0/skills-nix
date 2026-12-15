@@ -36,6 +36,21 @@ let
       inherit (entry) hash rev;
     };
 
+  validateSkillName =
+    name:
+    if
+      name == ""
+      || name == "."
+      || name == ".."
+      || lib.hasInfix "/" name
+      || lib.trim name == ""
+      || lib.hasInfix "\n" name
+      || lib.hasInfix "\r" name
+    then
+      throw "Invalid skill name '${name}': must be a single directory name"
+    else
+      name;
+
   extractNameFromSKILL =
     defaultName: skillDir:
     let
@@ -43,7 +58,10 @@ let
       parts =
         if !builtins.pathExists mdPath then [ ] else lib.splitString "---" (builtins.readFile mdPath);
       fmLines =
-        if builtins.length parts >= 3 then lib.splitString "\n" (builtins.elemAt parts 1) else [ ];
+        if builtins.length parts >= 3 then
+          map (lib.removeSuffix "\r") (lib.splitString "\n" (builtins.elemAt parts 1))
+        else
+          [ ];
       nameLine = lib.findFirst (line: (builtins.match "[[:space:]]*name:.*" line) != null) null fmLines;
     in
     if nameLine == null then
@@ -61,51 +79,59 @@ let
       in
       if unquoted != "" then unquoted else defaultName;
 
+  isDirectoryEntry =
+    dir: name: type:
+    type == "directory" || (type == "symlink" && builtins.pathExists "${dir}/${name}/.");
+
   findSkillDirs =
-    dir:
-    let
-      entries = builtins.readDir dir;
-      names = builtins.attrNames (lib.filterAttrs (n: v: v == "directory") entries);
-      checkDir =
-        name:
-        let
-          subPath = "${dir}/${name}";
-          subEntries = builtins.readDir subPath;
-          subdirs = builtins.attrNames (lib.filterAttrs (n: v: v == "directory") subEntries);
-        in
-        if builtins.hasAttr "SKILL.md" subEntries then
-          [ { inherit name; path = name; } ]
-        else if builtins.length subdirs > 0 then
-          map (s: s // { path = "${name}/${s.path}"; }) (findSkillDirs subPath)
-        else
-          [ ];
-    in
-    lib.concatMap checkDir names;
+    depth: dir:
+    if depth == 0 then
+      [ ]
+    else
+      let
+        entries = builtins.readDir dir;
+        names = builtins.attrNames (lib.filterAttrs (n: v: isDirectoryEntry dir n v) entries);
+        checkDir =
+          name:
+          let
+            subPath = "${dir}/${name}";
+            subEntries = builtins.readDir subPath;
+            subdirs = builtins.attrNames (lib.filterAttrs (n: v: isDirectoryEntry subPath n v) subEntries);
+          in
+          if builtins.hasAttr "SKILL.md" subEntries then
+            [ { inherit name; path = name; } ]
+          else if builtins.length subdirs > 0 then
+            map (s: s // { path = "${name}/${s.path}"; }) (findSkillDirs (depth - 1) subPath)
+          else
+            [ ];
+      in
+      lib.concatMap checkDir names;
 
   discoverSkills =
-    name: repoPath:
+    { rootFallback, flatFallback }:
+    repoPath:
     let
       rootEntries = builtins.readDir repoPath;
-      rootDirs = builtins.attrNames (lib.filterAttrs (n: v: v == "directory") rootEntries);
+      rootDirs = builtins.attrNames (lib.filterAttrs (n: v: isDirectoryEntry repoPath n v) rootEntries);
       flatSkills = lib.concatMap (
         dirName:
         let
           subEntries = builtins.readDir "${repoPath}/${dirName}";
         in
         if builtins.hasAttr "SKILL.md" subEntries then
-          [ { inherit name; path = dirName; } ]
+          [ { name = flatFallback dirName; path = dirName; } ]
         else
           [ ]
       ) rootDirs;
       rootSkill =
         if builtins.pathExists "${repoPath}/SKILL.md" then
-          [ { inherit name; path = "."; } ]
+          [ { name = rootFallback; path = "."; } ]
         else
           [ ];
       skillsDir = "${repoPath}/skills";
       nestedSkills =
         if builtins.pathExists skillsDir then
-          map (s: s // { path = "skills/${s.path}"; }) (findSkillDirs skillsDir)
+          map (s: s // { path = "skills/${s.path}"; }) (findSkillDirs 64 skillsDir)
         else
           [ ];
       allSkills = flatSkills ++ nestedSkills ++ rootSkill;
@@ -113,7 +139,7 @@ let
     if allSkills == [ ] then
       throw "No skills found in '${repoPath}'"
     else
-      map (s: s // { name = extractNameFromSKILL s.name "${repoPath}/${s.path}"; }) allSkills;
+      map (s: s // { name = validateSkillName (extractNameFromSKILL s.name "${repoPath}/${s.path}"); }) allSkills;
 
   resolveRegistrySkill =
     skill: resolvedDir:
@@ -121,7 +147,10 @@ let
       parsed = parse skill;
       entry = getRegistryEntry parsed.registryKey;
       repoPath = fetchRepo parsed.owner parsed.repo entry;
-      discovered = discoverSkills parsed.name repoPath;
+      discovered = discoverSkills {
+        rootFallback = parsed.name;
+        flatFallback = _: parsed.name;
+      } repoPath;
       specificName = parsed.specificName;
       matched = if specificName != null then builtins.filter (s: s.name == specificName) discovered else discovered;
     in
@@ -140,20 +169,33 @@ let
     entry: resolvedDir:
     let
       repoPath = entry.path;
-      fallbackName = if (entry.name or null) == null then "local" else entry.name;
+      fallbackName = validateSkillName (
+        if (entry.name or null) == null || entry.name == "" then "local" else entry.name
+      );
       only = entry.only or null;
-      discovered = discoverSkills fallbackName repoPath;
-      matched = if only != null then builtins.filter (s: s.name == only) discovered else discovered;
       source = "path:${toString repoPath}";
+      discovered =
+        if !builtins.pathExists repoPath then
+          throw "Skill path '${source}' does not exist"
+        else if !builtins.pathExists "${repoPath}/." then
+          throw "Skill path '${source}' is not a directory"
+        else
+          discoverSkills {
+            rootFallback = fallbackName;
+            flatFallback = dirName: dirName;
+          } repoPath;
+      matched = if only != null then builtins.filter (s: s.name == only) discovered else discovered;
     in
-    if only != null && matched == [ ] then
-      throw "Skill '${only}' not found in '${source}'"
-    else
-      map (s: {
-        name = "${resolvedDir}/${s.name}";
-        storePath = "${repoPath}/${s.path}";
-        inherit source;
-      }) matched;
+    builtins.seq fallbackName (
+      if only != null && matched == [ ] then
+        throw "Skill '${only}' not found in '${source}'"
+      else
+        map (s: {
+          name = "${resolvedDir}/${s.name}";
+          storePath = "${repoPath}/${s.path}";
+          inherit source;
+        }) matched
+    );
 
   resolveSkill =
     skill: resolvedDir:
@@ -162,7 +204,7 @@ let
     else if builtins.isAttrs skill && skill ? path then
       resolvePathSkill skill resolvedDir
     else
-      throw "Invalid skill entry ${toString skill}: expected \"owner/repo[@skillName]\" or { path = <path>; }";
+      throw "Invalid skill entry ${lib.generators.toPretty { } skill}: expected \"owner/repo[@skillName]\" or { path = <path>; }";
 
   assertNoConflicts =
     entries:
@@ -188,7 +230,8 @@ let
 
         ${lib.concatMapStringsSep "\n" formatConflict (lib.attrsToList conflicts)}
 
-        Remove one conflicting repo, or scope both with owner/repo@skillName to pick specific skills.
+        Remove one conflicting repo, scope both with owner/repo@skillName to pick specific skills,
+        or set `only` on path entries to select a single skill.
       '';
 
 in
