@@ -60,57 +60,47 @@ in
 
     install = lib.mkOption {
       type = lib.types.listOf (
-        lib.types.oneOf [
-          lib.types.str
-          (lib.types.submodule {
-            options = {
-              path = lib.mkOption {
-                type = lib.types.path;
-                description = ''
-                  Directory treated like a fetched repo root: a skill directory
-                  itself, a directory containing skill directories, or a
-                  directory with a skills/ subdirectory. Typically a flake
-                  input's outPath, e.g. inputs.my-skills.outPath.
-                '';
-              };
-              name = lib.mkOption {
-                type = lib.types.nullOr (lib.types.strMatching ".+");
-                default = null;
-                description = ''
-                  Name used when path itself is a skill whose SKILL.md has no
-                  frontmatter name.
-                '';
-              };
-              only = lib.mkOption {
-                type = lib.types.nullOr (lib.types.strMatching ".+");
-                default = null;
-                description = ''
-                  Install only the skill with this name, like the @skillName
-                  suffix for registry entries.
-                '';
-              };
+        lib.types.either lib.types.str (lib.types.submodule {
+          options = {
+            src = lib.mkOption {
+              type = lib.types.path;
+              description = ''
+                Directory treated like a fetched repo root. It can be a skill
+                directory, a directory of skill directories, or a directory
+                with a `skills/` subdirectory. Usually a flake input such as
+                `inputs.my-skills`, or a local path literal.
+              '';
             };
-          })
-        ]
+            name = lib.mkOption {
+              type = lib.types.nullOr (lib.types.strMatching ".+");
+              default = null;
+              description = ''
+                Fallback name for `src` when it is a skill directory and its
+                `SKILL.md` has no frontmatter name.
+              '';
+            };
+          };
+        })
       );
       default = [ ];
-      example = [
-        "vercel-labs/agent-skills"
-        "mattpocock/skills@grill-me"
-        { path = ./skills-repo; }
-        {
-          path = ./skills-repo;
-          only = "grill-me";
-        }
-      ];
+      example = lib.literalExpression ''
+        [
+          "vercel-labs/agent-skills"
+          "mattpocock/skills@grill-me"
+          { src = ./skills-repo; }
+          { src = ./skills-repo/skills/grill-me; }
+        ]
+      '';
       description = ''
         Skills to install.
         String format: "owner/repo" or "owner/repo@skillName" (looked up in
-        registry.json). Attrset format:
-        { path = <path>; name = <skillName>; only = <skillName>; }
-        installs from a local or flake-input directory instead, for repos
-        that are not in the registry. Use a path literal or a flake input's
-        outPath; a bare absolute path string needs impure evaluation.
+        registry.json). Attrset format: { src = <path>; name = <fallback>; }
+        installs every skill under src. Use it for local directories and flake
+        inputs; source entries do not consult registry.json. name is optional:
+        it sets the fallback name when src is a skill directory whose SKILL.md
+        has no frontmatter name. Point src at a skill directory to install one
+        skill. Use a path literal or a flake input. A bare absolute path string
+        needs impure evaluation.
       '';
     };
 

@@ -42,7 +42,7 @@ inputs.skills-nix.url = "github:z1-0/skills-nix";
 | Option                 | Type            | Default              | Description                                                                   |
 | ---------------------- | --------------- | -------------------- | ----------------------------------------------------------------------------- |
 | `enable`               | bool            | `false`              | Enable the skills module.                                                     |
-| `install`              | list of strings or attrsets | `[]`        | Skills to install. Strings: `"owner/repo"` or `"owner/repo@skillName"`. Attrsets: `{ path, name, only }`. |
+| `install`              | list of strings or attrsets | `[]`        | Skills to install. Strings: `"owner/repo"` or `"owner/repo@skillName"`. Attrsets: `{ src, name? }`. `name` sets a fallback for a root skill with no frontmatter name. |
 | `dir`                  | string          | `"~/.agents/skills"` | Installation directory. `~` expands to home.                                  |
 | `enableAgentSymlinks`  | bool            | `false`              | Create symlinks in all 17 supported agent skill directories (see list below). |
 | `customSymlinkTargets` | list of strings | `[]`                 | Extra directories to symlink. Use with `enableAgentSymlinks`.                 |
@@ -60,12 +60,14 @@ skills.install = [
 
 Add the `@skillName` suffix to install one skill from a multi-skill repo. Without it, all skills from the repo install.
 
-String entries are looked up in `registry.json`. For a repo that is not in the registry (for example your own), pass a flake input's `outPath` as a path entry instead. Discovery behaves the same as for a fetched repo: the directory itself, its skill subdirectories, and a `skills/` subdirectory are all searched. Freshness follows your `flake.lock`, so update the input to get newer skills.
+String entries are looked up in `registry.json`. For a repo that is not in the registry (for example your own), use a source entry with `src` set to a local path literal or a flake input. Discovery behaves the same as for a fetched repo: the directory itself, its skill subdirectories, and a `skills/` subdirectory are all searched. A flake input follows `flake.lock`; a local path is used as-is.
+
+Pass the input directly. `inputs.my-skills.outPath` also works, but you do not need it here. A source entry installs every skill under `src`. To install one skill, point `src` at that skill's directory. For a nested skill, use the exact directory. Source entries have no name-based selector.
 
 ```nix
 skills.install = [
-  { path = inputs.my-skills.outPath; }              # all skills in the directory
-  { path = inputs.my-skills.outPath; only = "create-readme"; }
+  { src = inputs.my-skills; }                              # all skills in the directory
+  { src = inputs.my-skills + "/skills/create-readme"; }    # one skill
 ];
 ```
 
@@ -144,11 +146,11 @@ Each fetched repo is scanned for skills in these locations:
 2. A direct subdirectory of the repo containing a `SKILL.md`.
 3. The `skills/` directory scans all nested subdirectories for `SKILL.md` files.
 
-Symlinked skill directories are followed. The `SKILL.md` frontmatter `name` field provides the skill name. When absent, skills under `skills/` fall back to their directory name; flat skill directories fall back to their directory name for path entries or the repo name for registry entries; and the repo root skill falls back to the repo name (or the path entry's `name`, default `"local"`).
+Symlinked skill directories are followed. The `SKILL.md` frontmatter `name` field provides the skill name. When it is absent, a skill under `skills/` uses its directory name. A flat skill directory uses its directory name for source entries, and the repo name for registry entries. A root skill uses the repo name. For a source entry it uses the source directory name, or `name` when given; a flake input root defaults to `"local"` unless `name` is set.
 
 ### Conflict resolution
 
-If two repos provide a skill with the same name, the build fails. For example:
+If two entries provide a skill with the same name, the build fails. For example:
 
 ```
 Conflicting skill names:
@@ -160,9 +162,9 @@ Conflicting skill names:
 
 A bare `"owner/repo"` installs all skills from that repo. Resolve conflicts with either:
 
-- **Remove** one conflicting repo from `install`.
-- **Use `@skillName` on both sides** to install only specific skills and avoid the overlap. You must list every skill you want from each repo.
-- **Set `only`** on a path entry to install a single skill from that directory.
+- **Remove** one conflicting entry from `install`.
+- **Use `@skillName` on both sides** for registry entries to install only the skills you want. You must list every skill you want from each repo.
+- **Point a source entry's `src` at one skill directory** to install just that skill.
 
 ## Related Projects
 

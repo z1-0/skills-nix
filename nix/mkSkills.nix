@@ -163,48 +163,51 @@ let
         source = skill;
       }) matched;
 
-  # Path entries skip the registry: the directory is used as-is, so a flake
+  # Source entries skip the registry: the directory is used as-is, so a flake
   # input works and its freshness follows flake.lock instead of a pinned hash.
-  resolvePathSkill =
+  resolveSourceSkill =
     entry: resolvedDir:
     let
-      repoPath = entry.path;
-      fallbackName = validateSkillName (
-        if (entry.name or null) == null || entry.name == "" then "local" else entry.name
-      );
-      only = entry.only or null;
-      source = "path:${toString repoPath}";
+      # Interpolating a path value makes Nix realise it as a store path.
+      # That fails outside flakes, where the path has not been copied yet.
+      pathString = toString entry.src;
+      checkPath = builtins.unsafeDiscardStringContext pathString;
+      fallbackName =
+        if (entry.name or null) == null || entry.name == "" then
+          if builtins.dirOf pathString == builtins.storeDir then
+            "local"
+          else
+            validateSkillName (baseNameOf pathString)
+        else
+          validateSkillName entry.name;
+      source = "path:${pathString}";
       discovered =
-        if !builtins.pathExists repoPath then
+        if !builtins.pathExists checkPath then
           throw "Skill path '${source}' does not exist"
-        else if !builtins.pathExists "${repoPath}/." then
+        else if !builtins.pathExists "${checkPath}/." then
           throw "Skill path '${source}' is not a directory"
         else
           discoverSkills {
             rootFallback = fallbackName;
             flatFallback = dirName: dirName;
-          } repoPath;
-      matched = if only != null then builtins.filter (s: s.name == only) discovered else discovered;
+          } pathString;
     in
     builtins.seq fallbackName (
-      if only != null && matched == [ ] then
-        throw "Skill '${only}' not found in '${source}'"
-      else
-        map (s: {
-          name = "${resolvedDir}/${s.name}";
-          storePath = "${repoPath}/${s.path}";
-          inherit source;
-        }) matched
+      map (s: {
+        name = "${resolvedDir}/${s.name}";
+        storePath = "${pathString}/${s.path}";
+        inherit source;
+      }) discovered
     );
 
   resolveSkill =
     skill: resolvedDir:
     if builtins.isString skill then
       resolveRegistrySkill skill resolvedDir
-    else if builtins.isAttrs skill && skill ? path then
-      resolvePathSkill skill resolvedDir
+    else if builtins.isAttrs skill && skill ? src then
+      resolveSourceSkill skill resolvedDir
     else
-      throw "Invalid skill entry ${lib.generators.toPretty { } skill}: expected \"owner/repo[@skillName]\" or { path = <path>; }";
+      throw "Invalid skill entry ${lib.generators.toPretty { } skill}: expected \"owner/repo[@skillName]\" or { src = <path>; }";
 
   assertNoConflicts =
     entries:
@@ -230,8 +233,8 @@ let
 
         ${lib.concatMapStringsSep "\n" formatConflict (lib.attrsToList conflicts)}
 
-        Remove one conflicting repo, scope both with owner/repo@skillName to pick specific skills,
-        or set `only` on path entries to select a single skill.
+        Remove one conflicting entry, use owner/repo@skillName for a registry
+        entry, or point a source entry's src at one skill directory.
       '';
 
 in
