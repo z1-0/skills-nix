@@ -193,7 +193,7 @@ fetch_skillsdirectory_page() {
 }
 
 collect_skillsdirectory() {
-  local tmp offset page out failed
+  local tmp offset page out failed stop
   tmp=$(mktemp -d)
 
   offset=0
@@ -213,19 +213,19 @@ collect_skillsdirectory() {
       return 1
     fi
 
-    local stop=0
+    stop=0
     for ((page = 0; page < SKILLSDIRECTORY_PAGES; page++)); do
       out="${tmp}/$((offset + page * 100)).page"
       if [[ ! -s "$out" ]]; then
         stop=1
-        continue
+        break
       fi
       if head -n 1 "$out" | grep -qx stop; then stop=1; fi
       tail -n +2 "$out"
-    done >"${tmp}/repos"
+      if ((stop == 1)); then break; fi
+    done
 
     if ((stop == 1)); then
-      cat "${tmp}/repos"
       break
     fi
     offset=$((offset + SKILLSDIRECTORY_PAGES * 100))
