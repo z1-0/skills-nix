@@ -79,9 +79,51 @@ let
       in
       if unquoted != "" then unquoted else defaultName;
 
+  # Skip dirs that only contain vendored/fixture/build noise, not skills.
+  ignoredDirNames = builtins.listToAttrs (
+    map (name: {
+      inherit name;
+      value = true;
+    }) [
+      ".bundle"
+      ".cache"
+      ".git"
+      ".gradle"
+      ".idea"
+      ".mypy_cache"
+      ".next"
+      ".nuxt"
+      ".pnpm-store"
+      ".pytest_cache"
+      ".tox"
+      ".venv"
+      "__pycache__"
+      "_fixtures"
+      "__fixtures__"
+      "backups"
+      "coverage"
+      "fixtures"
+      "node_modules"
+      "Pods"
+      "testdata"
+      "vendor"
+      "venv"
+    ]
+  );
+
+  isIgnoredName = name: builtins.hasAttr name ignoredDirNames;
+
+  isIgnoredPath = path: builtins.any isIgnoredName (lib.splitString "/" path);
+
   isDirectoryEntry =
     dir: name: type:
     type == "directory" || (type == "symlink" && builtins.pathExists "${dir}/${name}/.");
+
+  subdirNames =
+    entries: dir:
+    builtins.attrNames (
+      lib.filterAttrs (n: v: isDirectoryEntry dir n v && !isIgnoredName n) entries
+    );
 
   findSkillDirs =
     depth: dir:
@@ -90,13 +132,13 @@ let
     else
       let
         entries = builtins.readDir dir;
-        names = builtins.attrNames (lib.filterAttrs (n: v: isDirectoryEntry dir n v) entries);
+        names = subdirNames entries dir;
         checkDir =
           name:
           let
             subPath = "${dir}/${name}";
             subEntries = builtins.readDir subPath;
-            subdirs = builtins.attrNames (lib.filterAttrs (n: v: isDirectoryEntry subPath n v) subEntries);
+            subdirs = subdirNames subEntries subPath;
           in
           if builtins.hasAttr "SKILL.md" subEntries then
             [ { inherit name; path = name; } ]
@@ -112,7 +154,8 @@ let
     repoPath:
     let
       rootEntries = builtins.readDir repoPath;
-      rootDirs = builtins.attrNames (lib.filterAttrs (n: v: isDirectoryEntry repoPath n v) rootEntries);
+      # Prune ignored dirs before readDir on them.
+      rootDirs = subdirNames rootEntries repoPath;
       flatSkills = lib.concatMap (
         dirName:
         let
@@ -134,7 +177,8 @@ let
           map (s: s // { path = "skills/${s.path}"; }) (findSkillDirs 64 skillsDir)
         else
           [ ];
-      allSkills = flatSkills ++ nestedSkills ++ rootSkill;
+      # Semantic safety net: drop anything under an ignored path segment.
+      allSkills = builtins.filter (s: !isIgnoredPath s.path) (flatSkills ++ nestedSkills ++ rootSkill);
     in
     if allSkills == [ ] then
       throw "No skills found in '${repoPath}'"

@@ -2,6 +2,9 @@
 set -euo pipefail
 
 OWNERS_SITEMAP="https://www.skills.sh/sitemap-owners.xml"
+SKILLSDIRECTORY_API="https://www.skillsdirectory.com/api/registry"
+SKILLSDIRECTORY_MIN_STARS=200
+SKILLSDIRECTORY_PAGES=2
 BATCH=100
 
 URLS="urls.txt"
@@ -147,7 +150,7 @@ urls_to_repos() {
     tr '[:upper:]' '[:lower:]'
 }
 
-collect_repos() {
+collect_skills_sh() {
   local raw
   raw=$(mktemp)
 
@@ -158,8 +161,87 @@ collect_repos() {
     return 1
   fi
 
-  grep -oE '<loc>[^<]+</loc>' "$raw" | urls_to_repos 2 | sort -u || true
+  grep -oE '<loc>[^<]+</loc>' "$raw" | urls_to_repos 2 || true
   rm -f "$raw"
+}
+
+fetch_skillsdirectory_page() {
+  local offset="$1" dir="$2" attempt url headers body retry_after status
+  url="${SKILLSDIRECTORY_API}?limit=100&offset=${offset}&sort=stars"
+  # Cloudflare rate-limits this API; two in flight is what agents.nix uses.
+  for attempt in 1 2 3 4 5; do
+    headers=$(mktemp)
+    body=$(curl -sSL --max-time 60 -D "$headers" "$url" 2>/dev/null) || true
+    status=$(head -n 1 "$headers" | awk '{print $2}')
+    retry_after=$(grep -i '^retry-after:' "$headers" | tail -1 | tr -d '\r' | awk '{print $2}' || true)
+    rm -f "$headers"
+    if [[ "$status" == "200" ]] &&
+      jq -r --argjson min "${SKILLSDIRECTORY_MIN_STARS}" '
+        (.skills | length) as $n |
+        ($n < 100) as $short |
+        ([.skills[] | select(.stars <= $min)] | length > 0) as $done |
+        ($short or $done) as $stop |
+        (if $stop then "stop" else "more" end),
+        (.skills[] | select(.stars > $min) | .repository | ascii_downcase)
+      ' <<<"$body" >"${dir}/${offset}.page" 2>/dev/null; then
+      return 0
+    fi
+    log "    skillsdirectory offset ${offset} attempt ${attempt}/5 failed (HTTP ${status:-?})"
+    sleep "${retry_after:-$((attempt * 3))}"
+  done
+  return 1
+}
+
+collect_skillsdirectory() {
+  local tmp offset page out failed stop
+  tmp=$(mktemp -d)
+
+  offset=0
+  while :; do
+    failed=0
+    local -a pids=()
+    for ((page = 0; page < SKILLSDIRECTORY_PAGES; page++)); do
+      fetch_skillsdirectory_page $((offset + page * 100)) "$tmp" &
+      pids+=($!)
+    done
+    for pid in "${pids[@]}"; do
+      wait "$pid" || failed=1
+    done
+    if ((failed == 1)); then
+      log "ERROR: skillsdirectory page fetch failed"
+      rm -rf "$tmp"
+      return 1
+    fi
+
+    stop=0
+    for ((page = 0; page < SKILLSDIRECTORY_PAGES; page++)); do
+      out="${tmp}/$((offset + page * 100)).page"
+      if [[ ! -s "$out" ]]; then
+        stop=1
+        break
+      fi
+      if head -n 1 "$out" | grep -qx stop; then stop=1; fi
+      tail -n +2 "$out"
+      if ((stop == 1)); then break; fi
+    done
+
+    if ((stop == 1)); then
+      break
+    fi
+    offset=$((offset + SKILLSDIRECTORY_PAGES * 100))
+  done
+
+  rm -rf "$tmp"
+}
+
+collect_repos() {
+  local sh sd
+  sh=$(collect_skills_sh) || return 1
+  sd=$(collect_skillsdirectory) || {
+    log "WARNING: skillsdirectory collection failed, using skills.sh only"
+    sd=""
+  }
+  printf '%s\n%s\n' "$sh" "$sd" | sort -u | sed '/^$/d'
 }
 
 log "Fetching repos from ${OWNERS_SITEMAP}..."
