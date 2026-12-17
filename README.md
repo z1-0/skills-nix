@@ -1,158 +1,232 @@
-<div align="center">
-
 # skills-nix
 
-[![CI](https://img.shields.io/github/actions/workflow/status/z1-0/skills-nix/update-registry.yml?style=flat-square)](https://github.com/z1-0/skills-nix/actions/workflows/update-registry.yml)
+Install agent skills from a pinned `owner/repo` registry or your own flake inputs. Skills go into one shared directory, and symlink into every supported agent's skill directory.
+
+[![Update Registry](https://img.shields.io/github/actions/workflow/status/z1-0/skills-nix/update-registry.yml?style=flat-square&label=update%20registry)](https://github.com/z1-0/skills-nix/actions/workflows/update-registry.yml)
 [![Repos](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fz1-0%2Fskills-nix%2Fmain%2Fregistry.json&query=%24.count&label=repos&style=flat-square&color=00add8)](registry.json)
-[![License](https://img.shields.io/badge/License-BSD_3--Clause-blue?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/github/license/z1-0/skills-nix?style=flat-square)](LICENSE)
 
-</div>
+## Why skills-nix
 
-A Home Manager module for AI agent skills. It uses the same discovery and installation logic as skills.sh, and supports all <!--REPO_COUNT-->12594<!--/REPO_COUNT--> GitHub-hosted repos on skills.sh. You can find the list of supported repos on [skills.sh](https://skills.sh) or in [registry.json](registry.json).
+Two ways to add a skill:
+
+- **Registry string:** name a GitHub repo as `"owner/repo"` and it installs that repo's skills. [registry.json](registry.json) holds the pinned commit and Nix hash for **<!--REPO_COUNT-->12594<!--/REPO_COUNT-->** repos, collected weekly from [skills.sh](https://skills.sh) plus [skillsdirectory.com](https://www.skillsdirectory.com). You add no input per skill source to your flake.
+- **Source entry:** `{ src = ./my-skills; }` or `{ src = inputs.my-skills; }` installs a local directory or a flake input. Use this for your own skills, a private repo, or a working copy. Versioning follows your setup: a flake input tracks `flake.lock`, and a path is used as-is.
+
+For per-project installs, content transforms, or a separate skill set per agent, see [Kyure-A/agent-skills-nix](https://github.com/Kyure-A/agent-skills-nix). It declares one flake input per skill source and exports a plugin.
 
 ## Quick start
 
-### 1. Add the flake input
+Requirements: Nix with flakes enabled, and a flake-based Home Manager setup.
 
-```nix
-inputs.skills-nix.url = "github:z1-0/skills-nix";
-```
-
-### 2. Import module and configure
+Add the input in `flake.nix`:
 
 ```nix
 {
-  imports = [
-    skills-nix.homeModules.default
-  ];
+  inputs.skills-nix.url = "github:z1-0/skills-nix";
+}
+```
+
+Import the module in your home configuration:
+
+```nix
+{
+  imports = [ inputs.skills-nix.homeModules.default ];
 
   skills = {
     enable = true;
     enableAgentSymlinks = true;
     install = [
-      "vercel-labs/agent-skills"
-      "mattpocock/skills@grill-me"
+      "vercel-labs/agent-skills"     # every skill in the repo
+      "mattpocock/skills@grill-me"   # just one skill
     ];
   };
 }
 ```
 
+Rebuild as usual (`home-manager switch --flake .#you@host`). Skills land in `~/.agents/skills/<name>`. With `enableAgentSymlinks`, each agent's skill directory symlinks to that one copy.
+
+## Limits
+
+- **Home Manager only:** the flake exports `homeModules.default` and
+  nothing else. There is no NixOS/darwin module and no standalone CLI.
+  Browse and search skills at [skills.sh](https://skills.sh).
+- **No runtime discovery:** you declare skills in `skills.install`. The
+  module fetches and enables nothing at agent runtime.
+- **Registry is GitHub-only:** other hosts, private repos, and local
+  work go through `{ src = ...; }` entries.
+- **Whole directories, as-is:** a skill installs as its full directory
+  from the Nix store. You cannot filter per file or disable individual
+  files with a flag. Edit the source, not the installed copy.
+- **Conflicts fail the build:** two entries providing the same skill
+  name is an error, not a silent override (see
+  [Name conflicts](#name-conflicts)).
+
 ## Configuration
 
-| Option                 | Type            | Default              | Description                                                                   |
-| ---------------------- | --------------- | -------------------- | ----------------------------------------------------------------------------- |
-| `enable`               | bool            | `false`              | Enable the skills module.                                                     |
-| `install`              | list of strings or attrsets | `[]`        | Skills to install. Strings: `"owner/repo"` or `"owner/repo@skillName"`. Attrsets: `{ src, name? }`. `name` sets a fallback for a root skill with no frontmatter name. |
-| `dir`                  | string          | `"~/.agents/skills"` | Installation directory. `~` expands to home.                                  |
-| `enableAgentSymlinks`  | bool            | `false`              | Create symlinks in all 17 supported agent skill directories (see list below). |
-| `customSymlinkTargets` | list of strings | `[]`                 | Extra directories to symlink. Use with `enableAgentSymlinks`.                 |
+| Option                 | Type                        | Default              | Description                                                               |
+| ---------------------- | --------------------------- | -------------------- | ------------------------------------------------------------------------- |
+| `enable`               | bool                        | `false`              | Enable the module.                                                        |
+| `install`              | list of strings or attrsets | `[]`                 | Skills to install (below).                                                |
+| `dir`                  | string                      | `"~/.agents/skills"` | Installation directory. `~` expands to your home directory.               |
+| `enableAgentSymlinks`  | bool                        | `false`              | Symlink the install directory into all supported agent skill directories. |
+| `customSymlinkTargets` | list of strings             | `[]`                 | Extra directories to symlink to the install directory.                    |
 
-### Install format
+### Install formats
 
-Specify skills as `"owner/repo"` or `"owner/repo@skillName"`:
-
-```nix
-skills.install = [
-  "vercel-labs/agent-skills"          # install all skills from the repo
-  "mattpocock/skills@grill-me"        # install only the "grill-me" skill
-];
-```
-
-Add the `@skillName` suffix to install one skill from a multi-skill repo. Without it, all skills from the repo install.
-
-String entries are looked up in `registry.json`. For a repo that is not in the registry (for example your own), use a source entry with `src` set to a local path literal or a flake input. Discovery behaves the same as for a fetched repo: the directory itself, its skill subdirectories, and a `skills/` subdirectory are all searched. A flake input follows `flake.lock`; a local path is used as-is.
-
-Pass the input directly. `inputs.my-skills.outPath` also works, but you do not need it here. A source entry installs every skill under `src`. To install one skill, point `src` at that skill's directory. For a nested skill, use the exact directory. Source entries have no name-based selector.
+String entries resolve through `registry.json`. Repo names match
+case-insensitively, and renamed repos keep a working alias:
 
 ```nix
 skills.install = [
-  { src = inputs.my-skills; }                              # all skills in the directory
-  { src = inputs.my-skills + "/skills/create-readme"; }    # one skill
+  "vercel-labs/agent-skills"          # all skills from the repo
+  "mattpocock/skills@grill-me"        # only the "grill-me" skill
 ];
 ```
+
+Attrset entries use a source directory directly. They never consult the
+registry. Use a path literal or a flake input. A bare absolute path string
+requires impure evaluation.
+
+```nix
+skills.install = [
+  { src = ./skills-repo; }                            # every skill under ./skills-repo
+  { src = inputs.my-skills; }                         # every skill in a flake input
+  { src = inputs.my-skills + "/skills/create-readme"; } # one skill: point src at its directory
+  { src = ./my-skill; name = "my-skill"; }            # fallback name (see below)
+];
+```
+
+To install one skill this way, point `src` at that skill's directory. Source entries have no `@skillName` selector.
+
+> [!NOTE]
+> `name` is a fallback only. It names the skill when `src` is a skill
+> directory whose `SKILL.md` has no frontmatter `name`. The frontmatter
+> name always wins when present.
 
 ### Supported agents
 
-Set `enableAgentSymlinks` to `true` to symlink skills into all 17 supported agent directories:
+`enableAgentSymlinks = true` symlinks the install directory for agents that
+do not read the shared `~/.agents/skills` directory directly. Add your own
+paths with `customSymlinkTargets` (e.g.
+`"~/.local/share/my-agent/skills"`).
 
-| Agent              | Skill directory              |
-| ------------------ | ---------------------------- |
-| Aider              | `~/.aider/skills`            |
-| Amazon Q           | `~/.amazonq/skills`          |
-| Augment            | `~/.augment/skills`          |
-| Claude             | `~/.claude/skills`           |
-| Cline              | `~/.cline/skills`            |
-| Codeium / Windsurf | `~/.codeium/windsurf/skills` |
-| Codex              | `~/.codex/skills`            |
-| OpenCode           | `~/.config/opencode/skills`  |
-| Continue           | `~/.continue/skills`         |
-| Copilot            | `~/.copilot/skills`          |
-| Cursor             | `~/.cursor/skills`           |
-| Gemini             | `~/.gemini/skills`           |
-| KiloCode           | `~/.kilicode/skills`         |
-| OpenClaw           | `~/.openclaw/skills`         |
-| Pi / Agent         | `~/.pi/agent/skills`         |
-| Roo                | `~/.roo/skills`              |
-| Sourcegraph        | `~/.sourcegraph/skills`      |
+<details>
+<summary><b>All supported agents</b></summary>
 
-### Custom symlink targets
+<sub>
+Amp<br>
+Antigravity<br>
+Antigravity CLI<br>
+Augment<br>
+Autohand Code CLI<br>
+Claude Code<br>
+Cline<br>
+Code Studio<br>
+Codex<br>
+Command Code<br>
+Continue<br>
+Crush<br>
+Cursor<br>
+Deep Agents<br>
+Devin for Terminal<br>
+Dexto<br>
+Droid<br>
+Firebender<br>
+ForgeCode<br>
+Gemini CLI<br>
+GitHub Copilot<br>
+Goose<br>
+Grok Build<br>
+Hermes Agent<br>
+Jazz<br>
+Junie<br>
+Kilo Code<br>
+Kimchi<br>
+Kimi Code CLI<br>
+Kiro CLI<br>
+Loaf<br>
+MCPJam<br>
+MiniMax Code<br>
+Mistral Vibe<br>
+Mux<br>
+OpenCode<br>
+OpenHands<br>
+Pi<br>
+Pochi<br>
+Posit Assistant<br>
+Qoder<br>
+Qoder CN<br>
+Qwen Code<br>
+Reasonix<br>
+Roo Code<br>
+Rovo Dev<br>
+Sarvam Code<br>
+Tabnine CLI<br>
+Warp<br>
+Windsurf<br>
+ZCode<br>
+Zed<br>
+Zencoder<br>
+Zenflow<br>
+fx
+</sub>
 
-```nix
-skills = {
-  enable = true;
-  enableAgentSymlinks = true;
-  customSymlinkTargets = [
-    "~/.local/share/my-agent/skills"
-  ];
-};
-```
+</details>
 
 ## How it works
 
-Each week a workflow scans skills.sh for GitHub-hosted skills, pins the latest commit and its Nix hash, and writes the result to `registry.json`. Add repos to `skills.install` to pin versions and install skills.
+```mermaid
+flowchart LR
+    A["skills.install"] --> B["Resolve and fetch"] --> C["Discover SKILL.md"] --> D["Install"] --> E["Symlink (optional)"]
+```
 
-```
-                    ┌─────────────────────────────────┐
-                    │  skills.install = [             │
-                    │    "vercel-labs/agent-skills"   │
-                    │    "mattpocock/skills@grill-me" │
-                    │  ];                             │
-                    └───────────────┬─────────────────┘
-                                    │
-                    ┌───────────────▼─────────────────┐
-                    │            Nix build            │
-                    │                                 │
-                    │  fetchFromGitHub → Nix store    │
-                    │  discover SKILL.md files        │
-                    │  resolve name conflicts         │
-                    └───────────────┬─────────────────┘
-                                    │
-                    ┌───────────────▼─────────────────┐
-                    │          Installation           │
-                    │                                 │
-                    │  ~/.agents/skills/<name>        │
-                    │  ↳ ~/.claude/skills/<name>      │
-                    │  ↳ ~/.cursor/skills/<name>      │
-                    │  ↳ ~/.config/opencode/skills/   │
-                    │  ↳ ... (17 agents supported)    │
-                    └─────────────────────────────────┘
-```
+1. **Resolve & fetch:** read `skills.install` entries in order. Resolve
+   registry strings (`owner/repo`, `owner/repo@skillName`) to a pinned
+   rev + hash from `registry.json`. Use source entries as-is.
+2. **Discover:** scan each source for `SKILL.md` files. Take skill names
+   from frontmatter, with a fallback when absent. Fail the build on name
+   conflicts.
+3. **Install:** link each skill directory into the install directory
+   as `<install dir>/<name>`.
+4. **Symlink** (optional): with `enableAgentSymlinks`, symlink the install
+   directory into every supported agent directory, plus any
+   `customSymlinkTargets`.
 
 ### Skills discovery
 
-Each fetched repo is scanned for skills in these locations:
+Each repo (or source directory) is scanned in three places:
 
-1. A `SKILL.md` at the repo root counts as the skill.
-2. A direct subdirectory of the repo containing a `SKILL.md`.
-3. The `skills/` directory scans all nested subdirectories for `SKILL.md` files.
+1. A `SKILL.md` at the root: the directory itself is one skill.
+2. A direct subdirectory containing a `SKILL.md`: one skill per such directory.
+3. A `skills/` directory: the scanner recurses into it for nested `SKILL.md` files.
 
-Symlinked skill directories are followed. The `SKILL.md` frontmatter `name` field provides the skill name. When it is absent, a skill under `skills/` uses its directory name. A flat skill directory uses its directory name for source entries, and the repo name for registry entries. A root skill uses the repo name. For a source entry it uses the source directory name, or `name` when given; a flake input root defaults to `"local"` unless `name` is set.
+The scanner follows symlinked skill directories. It skips `node_modules`,
+`.git`, `fixtures`, `vendor`, caches, and similar directories. Vendored
+or fixture skills therefore do not get picked up.
 
-### Conflict resolution
+Skill names come from the `name` field in `SKILL.md` frontmatter. When it's
+missing, a fallback applies:
 
-If two entries provide a skill with the same name, the build fails. For example:
+<details>
+<summary><b>Name fallback rules</b></summary>
 
-```
+| Found in        | Registry entry           | Source entry                     |
+| --------------- | ------------------------ | -------------------------------- |
+| Repo root       | repo name                | `name` attr, else directory name |
+| Direct subdir   | repo name                | subdirectory name                |
+| Under `skills/` | innermost directory name | innermost directory name         |
+
+For a source entry pointing at a flake input root, the directory name is a
+store path, so the fallback is `"local"` unless you set `name`.
+
+</details>
+
+### Name conflicts
+
+If two entries provide a skill with the same name, the build fails:
+
+```text
 Conflicting skill names:
 
   "grill-me" provided by:
@@ -160,13 +234,28 @@ Conflicting skill names:
     - another-org/skills
 ```
 
-A bare `"owner/repo"` installs all skills from that repo. Resolve conflicts with either:
+Fix it by removing one entry, narrowing registry entries with
+`@skillName`, or pointing a source entry's `src` at the one skill
+directory you want.
 
-- **Remove** one conflicting entry from `install`.
-- **Use `@skillName` on both sides** for registry entries to install only the skills you want. You must list every skill you want from each repo.
-- **Point a source entry's `src` at one skill directory** to install just that skill.
+### Registry updates
 
-## Related Projects
+A weekly GitHub Actions workflow (`update-registry.yml`, Sundays 06:30 UTC)
+regenerates `registry.json`. It collects repos from the skills.sh sitemap
+and skillsdirectory.com. For each repo it resolves the default-branch HEAD
+and pins `rev` + Nix `hash`, reusing the previous hash when the rev is
+unchanged. Update the `skills-nix` input in your lockfile to pick up newer
+pins.
 
-- [nix-bulkfetch-url](https://github.com/z1-0/nix-bulkfetch-url) — bulk Nix URL fetching.
-- [vercel-labs/skills](https://github.com/vercel-labs/skills)
+> [!IMPORTANT]
+> Registry skills are pinned to the commit recorded in `registry.json`.
+> Nothing moves until you update the `skills-nix` flake input. Updating it
+> moves every registry skill at once, since they share one registry.
+
+## License
+
+BSD-3-Clause. See [LICENSE](LICENSE).
+
+## Related projects
+
+- [nix-bulkfetch-url](https://github.com/z1-0/nix-bulkfetch-url): bulk hash fetching used by the registry generator.
