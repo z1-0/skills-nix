@@ -53,7 +53,7 @@ in
               src = lib.mkOption {
                 type = lib.types.path;
                 description = ''
-                  Directory treated like a fetched repo root. It can be a skill
+                  A directory scanned like a fetched repo root: a skill
                   directory, a directory of skill directories, or a directory
                   with a `skills/` subdirectory. Usually a flake input such as
                   `inputs.my-skills`, or a local path literal.
@@ -63,8 +63,8 @@ in
                 type = lib.types.nullOr (lib.types.strMatching ".+");
                 default = null;
                 description = ''
-                  Fallback name for `src` when it is a skill directory and its
-                  `SKILL.md` has no frontmatter name.
+                  Fallback name for `src` when it points to a skill directory
+                  whose `SKILL.md` has no frontmatter `name`.
                 '';
               };
             };
@@ -82,14 +82,17 @@ in
       '';
       description = ''
         Skills to install.
-        String format: "owner/repo" or "owner/repo@skillName" (looked up in
-        registry.json). Attrset format: { src = <path>; name = <fallback>; }
-        installs every skill under src. Use it for local directories and flake
-        inputs; source entries do not consult registry.json. name is optional:
-        it sets the fallback name when src is a skill directory whose SKILL.md
-        has no frontmatter name. Point src at a skill directory to install one
-        skill. Use a path literal or a flake input. A bare absolute path string
-        needs impure evaluation.
+
+        String entries use `"owner/repo"` or `"owner/repo@skillName"` and are
+        looked up in `registry.json`.
+
+        Attrset entries (`{ src = <path>; name = <fallback>; }`) install every
+        skill under `src`. Use them for local directories and flake inputs;
+        they do not consult `registry.json`. `name` is optional and sets the
+        fallback name when `src` is a skill directory whose `SKILL.md` has no
+        frontmatter name. Point `src` at a skill directory to install just that
+        skill. `src` takes a path literal or a flake input. A bare absolute
+        path string needs impure evaluation.
       '';
     };
 
@@ -97,15 +100,15 @@ in
       type = lib.types.str;
       default = "~/.agents/skills";
       description = ''
-        Install directory.
-        ~ expands to home.
+        Directory where skills are installed. `~` expands to your home
+        directory.
       '';
     };
 
     enableAgentSymlinks = lib.mkEnableOption ''
-      symlinks for common AI agent skill directories that do not read the
-      shared ~/.agents/skills directory:
-      claude, continue, antigravity, hermes-agent
+      symlinks for the separately supported AI agents that do not read
+      `~/.agents/skills` directly: Claude Code, Continue, Antigravity, and
+      Hermes Agent
     '';
 
     customSymlinkTargets = lib.mkOption {
@@ -113,8 +116,9 @@ in
       default = [ ];
       example = [ "~/.local/share/my-agent/skills" ];
       description = ''
-        Extra directories to symlink. Use with enableAgentSymlinks.
-        ~ expands to home.
+        Additional directories to symlink to the install directory. Works
+        independently of `enableAgentSymlinks`. `~` expands to your home
+        directory.
       '';
     };
   };
