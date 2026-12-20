@@ -10,7 +10,7 @@ Install agent skills from a pinned `owner/repo` registry or your own flake input
 
 Two ways to add a skill:
 
-- **Registry string:** name a GitHub repo as `"owner/repo"` and it installs that repo's skills. [registry.json](registry.json) holds the pinned commit and Nix hash for **<!--REPO_COUNT-->12594<!--/REPO_COUNT-->** repos, collected weekly from [skills.sh](https://skills.sh) plus [skillsdirectory.com](https://www.skillsdirectory.com). You add no input per skill source to your flake.
+- **Registry string:** name a GitHub repo as `"owner/repo"` and it installs that repo's skills. [registry.json](registry.json) holds the pinned commit and Nix hash for **<!--REPO_COUNT-->12502<!--/REPO_COUNT-->** repos, collected weekly from [skills.sh](https://skills.sh) plus [skillsdirectory.com](https://www.skillsdirectory.com). You add no input per skill source to your flake.
 - **Source entry:** `{ src = ./my-skills; }` or `{ src = inputs.my-skills; }` installs a local directory or a flake input. Use this for your own skills, a private repo, or a working copy. Versioning follows your setup: a flake input tracks `flake.lock`, and a path is used as-is.
 
 For per-project installs, content transforms, or a separate skill set per agent, see [Kyure-A/agent-skills-nix](https://github.com/Kyure-A/agent-skills-nix). It declares one flake input per skill source and exports a plugin.
