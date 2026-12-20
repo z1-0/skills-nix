@@ -26,23 +26,10 @@ let
   );
 
   agentSkillsDirs = [
-    "~/.aider/skills"
-    "~/.amazonq/skills"
-    "~/.augment/skills"
     "~/.claude/skills"
-    "~/.cline/skills"
-    "~/.codeium/windsurf/skills"
-    "~/.codex/skills"
-    "~/.config/opencode/skills"
     "~/.continue/skills"
-    "~/.copilot/skills"
-    "~/.cursor/skills"
-    "~/.gemini/skills"
-    "~/.kilocode/skills"
-    "~/.openclaw/skills"
-    "~/.pi/agent/skills"
-    "~/.roo/skills"
-    "~/.sourcegraph/skills"
+    "~/.gemini/config/skills"
+    "~/.hermes/skills"
   ];
 
   symlinkTargets = lib.optionals cfg.enableAgentSymlinks agentSkillsDirs ++ cfg.customSymlinkTargets;
@@ -60,27 +47,29 @@ in
 
     install = lib.mkOption {
       type = lib.types.listOf (
-        lib.types.either lib.types.str (lib.types.submodule {
-          options = {
-            src = lib.mkOption {
-              type = lib.types.path;
-              description = ''
-                Directory treated like a fetched repo root. It can be a skill
-                directory, a directory of skill directories, or a directory
-                with a `skills/` subdirectory. Usually a flake input such as
-                `inputs.my-skills`, or a local path literal.
-              '';
+        lib.types.either lib.types.str (
+          lib.types.submodule {
+            options = {
+              src = lib.mkOption {
+                type = lib.types.path;
+                description = ''
+                  Directory treated like a fetched repo root. It can be a skill
+                  directory, a directory of skill directories, or a directory
+                  with a `skills/` subdirectory. Usually a flake input such as
+                  `inputs.my-skills`, or a local path literal.
+                '';
+              };
+              name = lib.mkOption {
+                type = lib.types.nullOr (lib.types.strMatching ".+");
+                default = null;
+                description = ''
+                  Fallback name for `src` when it is a skill directory and its
+                  `SKILL.md` has no frontmatter name.
+                '';
+              };
             };
-            name = lib.mkOption {
-              type = lib.types.nullOr (lib.types.strMatching ".+");
-              default = null;
-              description = ''
-                Fallback name for `src` when it is a skill directory and its
-                `SKILL.md` has no frontmatter name.
-              '';
-            };
-          };
-        })
+          }
+        )
       );
       default = [ ];
       example = lib.literalExpression ''
@@ -114,10 +103,9 @@ in
     };
 
     enableAgentSymlinks = lib.mkEnableOption ''
-      symlinks for known AI agent skill directories:
-      aider, amazonq, augment, claude, cline, codeium/windsurf, codex,
-      opencode, continue, copilot, cursor, gemini, kilocode, openclaw,
-      pi/agent, roo, sourcegraph
+      symlinks for common AI agent skill directories that do not read the
+      shared ~/.agents/skills directory:
+      claude, continue, antigravity, hermes-agent
     '';
 
     customSymlinkTargets = lib.mkOption {
