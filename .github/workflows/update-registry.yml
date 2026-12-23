@@ -32,17 +32,16 @@ jobs:
         run: ./scripts/generate-registry.sh
 
       - name: Commit and push
-        if: success()
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
           git add registry.json README.md
 
           if git diff --cached --quiet; then
             echo "No changes to commit"
             exit 0
           fi
+
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
 
           git commit -m "chore: update registry $(date -u +%Y-%m-%d)"
           git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
