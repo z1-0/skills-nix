@@ -386,7 +386,10 @@ write_registry() {
      | map({ key: (.input | ascii_downcase), value: $repos[.key] })
      | from_entries) as $aliases |
     ($aliases + $repos | to_entries | sort_by(.key) | from_entries) as $all |
-    { updatedAt: (now | strftime("%Y-%m-%dT%H:%M:%SZ")),
+    # Keep updatedAt when content is unchanged so no-op runs produce no diff.
+    ($cache[0].count? == ($repos | length) and $cache[0].repos? == $all) as $same |
+    { updatedAt: (if $same and $cache[0].updatedAt then $cache[0].updatedAt
+                  else (now | strftime("%Y-%m-%dT%H:%M:%SZ")) end),
       count: ($repos | length), repos: $all }
   ' >"${REGISTRY}.tmp" &&
     mv "${REGISTRY}.tmp" "$REGISTRY"
